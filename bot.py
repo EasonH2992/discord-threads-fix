@@ -1,12 +1,10 @@
 import discord
 from discord.ext import commands
-from discord import app_commands
 import os
 import re
 import io
 from datetime import datetime, timezone, timedelta
 from dotenv import load_dotenv
-import httpx
 from scraper import fetch_metadata
 
 LOG_DIR = "logs"
@@ -45,10 +43,6 @@ def log_metadata(url: str, metadata: dict):
 # Load environment variables
 load_dotenv()
 TOKEN = os.getenv('DISCORD_TOKEN')
-DIFY_API_KEY = os.getenv('DIFY_API_KEY')
-DIFY_API_URL = os.getenv('DIFY_API_URL')
-CF_ACCESS_CLIENT_ID = os.getenv('CF_ACCESS_CLIENT_ID')
-CF_ACCESS_CLIENT_SECRET = os.getenv('CF_ACCESS_CLIENT_SECRET')
 
 # Bot setup
 intents = discord.Intents.default()
@@ -65,110 +59,6 @@ async def on_ready():
     print('------')
 
 
-
-def clean_messages(messages: list[discord.Message], bot_id: int) -> str:
-    """清洗訊息：過濾 bot、指令、系統訊息，處理 mention 和 URL。"""
-    lines = []
-    url_re = re.compile(r'https?://\S+')
-
-    for msg in messages:
-        # 過濾所有 bot 訊息（包含自己和其他 bot）
-        if msg.author.bot:
-            continue
-        # 過濾系統訊息（加入伺服器、釘選等）
-        if msg.type != discord.MessageType.default and msg.type != discord.MessageType.reply:
-            continue
-
-        content = msg.content.strip()
-        if not content:
-            continue
-
-        # 過濾指令訊息
-        if content.startswith(('/', '!', '$')):
-            continue
-
-        # 處理 Mention：<@123> → @顯示名稱
-        def replace_mention(m):
-            uid = int(m.group(1))
-            member = msg.guild.get_member(uid) if msg.guild else None
-            name = member.display_name if member else str(uid)
-            return f'@{name}'
-
-        content = re.sub(r'<@!?(\d+)>', replace_mention, content)
-        # 移除頻道/身分組 mention 符號
-        content = re.sub(r'<#\d+>', '[頻道]', content)
-        content = re.sub(r'<@&\d+>', '[身分組]', content)
-
-        # URL 簡化：以 [URL] 取代
-        content = url_re.sub('[URL]', content)
-
-        member = msg.guild.get_member(msg.author.id) if msg.guild else None
-        author = member.nick or member.global_name or member.name if member else (msg.author.global_name or msg.author.name)
-        ts = msg.created_at.astimezone(timezone(timedelta(hours=8))).strftime('%H:%M')
-        lines.append(f'[{ts}] **{author}**: {content}')
-
-    return '\n'.join(lines)
-
-
-@bot.tree.command(name='懶人包', description='整理此頻道的訊息')
-@app_commands.describe(hours='要整理幾小時內的訊息（1~12）')
-async def lazypack(interaction: discord.Interaction, hours: int = 1):
-    hours = max(1, min(hours, 12))
-    await interaction.response.defer(thinking=True, ephemeral=True)
-
-    since = datetime.now(timezone.utc) - timedelta(hours=hours)
-    messages = []
-    async for msg in interaction.channel.history(after=since, limit=500, oldest_first=True):
-        messages.append(msg)
-
-    if not messages:
-        await interaction.followup.send('過去1小時內沒有任何訊息。', ephemeral=True)
-        return
-
-    cleaned = clean_messages(messages, bot.user.id)
-    if not cleaned:
-        await interaction.followup.send('過濾後沒有可整理的訊息。', ephemeral=True)
-        return
-
-    # 傳送至 Dify
-    payload = {
-        'inputs': {'messages': cleaned},
-        'response_mode': 'blocking',
-        'user': str(interaction.user.id),
-    }
-    headers = {
-        'Authorization': f'Bearer {DIFY_API_KEY}',
-        'Content-Type': 'application/json',
-        'CF-Access-Client-Id': CF_ACCESS_CLIENT_ID,
-        'CF-Access-Client-Secret': CF_ACCESS_CLIENT_SECRET,
-    }
-
-    try:
-        async with httpx.AsyncClient(timeout=86400) as client:
-            resp = await client.post(DIFY_API_URL, json=payload, headers=headers)
-            resp.raise_for_status()
-            data = resp.json()
-
-        # 取出 Dify 回傳的輸出文字（依工作流輸出欄位調整）
-        output = (
-            data.get('data', {}).get('outputs', {}).get('text')
-            or data.get('answer')
-            or str(data)
-        )
-    except httpx.HTTPStatusError as e:
-        print(f"Dify HTTP error {e.response.status_code}: {e.response.text[:500]}", flush=True)
-        await interaction.followup.send(f'Dify 回傳錯誤：{e.response.status_code}', ephemeral=True)
-        return
-    except Exception as e:
-        print(f"Dify request error: {e}", flush=True)
-        await interaction.followup.send('傳送至 Dify 時發生錯誤，請稍後再試。', ephemeral=True)
-        return
-
-    # Discord 訊息上限 2000 字，超過則截斷
-    if len(output) > 1900:
-        output = output[:1900] + '\n…（內容過長已截斷）'
-
-    await interaction.followup.send(f'{output}', ephemeral=True)
 
 # Track original messages and bot responses
 # Key: Original Message ID, Value: Bot Response Message ID

@@ -27,8 +27,6 @@ cp .env.example .env
 | 變數 | 說明 |
 |---|---|
 | `DISCORD_TOKEN` | Discord 機器人 Token |
-| `DIFY_API_KEY` | Dify 工作流 API 金鑰 |
-| `DIFY_API_URL` | Dify 工作流執行端點 |
 
 ### 使用 Docker 執行（建議）
 
