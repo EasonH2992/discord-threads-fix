@@ -406,7 +406,7 @@ def _ffmpeg_exe():
         return "ffmpeg"
 
 
-async def _extract_video_cover(video_url: str):
+async def extract_video_cover(video_url: str):
     """Decode the video's own first frame into JPEG bytes.
 
     Some Threads posts — notably ones cross-posted from an Instagram video or
@@ -597,9 +597,9 @@ async def fetch_metadata(url: str, max_retries: int = None):
                             metadata["image"] = poster
                         else:
                             # Meta ships no cover frame for this post at all,
-                            # so decode the video's first frame ourselves and
-                            # let the caller upload it alongside the embed.
-                            metadata["cover_bytes"] = await _extract_video_cover(extra["video"])
+                            # so if the video itself can't be shown, the caller
+                            # has to decode its first frame (extract_video_cover).
+                            metadata["needs_cover"] = True
 
                 elif not is_instagram and "/t39." in (metadata.get("image") or ""):
                     # The /embed page is unavailable for this post (authors can

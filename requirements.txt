@@ -1,8 +1,9 @@
-discord.py
+# 2.6+ for Components V2 (LayoutView / MediaGallery)
+discord.py>=2.6
 httpx
 beautifulsoup4
 python-dotenv
-# ships a static ffmpeg binary for _extract_video_cover — ~90MB on top of the
+# ships a static ffmpeg binary for extract_video_cover — ~90MB on top of the
 # slim image, vs ~450MB for Debian's ffmpeg package and its codec dependencies
 imageio-ffmpeg
 # draws the play badge onto that cover frame (_overlay_play_button)

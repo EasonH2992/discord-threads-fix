@@ -1,6 +1,6 @@
 # Discord-threads-fix
 
-Discord 預覽機器人，自動將頻道中分享的 Threads 和 Instagram 貼文連結嵌入成預覽卡片，支援單張圖片、輪播相簿、影片。
+Discord 預覽機器人，自動將頻道中分享的 Threads 和 Instagram 貼文連結嵌入成預覽卡片，支援單張圖片、輪播相簿、影片（可直接在卡片內播放）。
 
 ## 功能
 
