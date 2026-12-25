@@ -57,27 +57,45 @@ async def on_ready():
 
 
 
+# Anything Discord may turn into an emoji. Deliberately broad: a plain symbol
+# caught by mistake is merely left out of the link.
+EMOJI_PATTERN = re.compile(
+    '((?:[0-9#*]\ufe0f?\u20e3|[\u00a9\u00ae\u200d\u203c\u2049\u2122\u2139\u2190-\u21ff\u2300-\u27bf'
+    '\u2900-\u297f\u2b00-\u2bff\u3030\u303d\u3297\u3299\ufe0f\U0001f000-\U0001faff\U000e0020-\U000e007f])+)'
+)
+
+def link_title(title: str, url: str):
+    """Bold, linked title for a text display. Discord shows a masked link as raw
+    text when its label contains an emoji, so link only the text around them."""
+    out = []
+    for i, part in enumerate(EMOJI_PATTERN.split(" ".join(title.split()))):
+        text = part.strip()
+        if i % 2 or not text:  # odd entries are the emoji themselves
+            out.append(part)
+            continue
+        label = re.sub(r'([\\*_~`|\[\]])', r'\\\1', text)
+        out.append(part.replace(text, f"[{label}]({url})", 1))
+    return f"**{''.join(out)}**"
+
 def build_video_view(metadata: dict, title: str, description: str, platform_name: str, color: int):
     """Card for video posts. Bots can't set an embed's video, but a Components
     V2 media gallery plays one from its direct URL, with nothing to upload."""
-    title = re.sub(r'([\\*_~`|\[\]])', r'\\\1', " ".join(title.split()))
-    header = f"### [{title}]({metadata.get('url')})"
+    header = link_title(title, metadata.get("url"))
     footer = f"-# {platform_name}"
     if metadata.get("taken_at"):
         footer += f" • <t:{int(metadata['taken_at'])}:f>"
 
     # All text in one message may total at most 4000 characters
-    room = 4000 - len(header) - len(footer)
+    room = 4000 - len(header) - len(footer) - 1  # newline after the header
     if len(description) > room:
         description = description[:room - 3] + "..."
 
     gallery = discord.ui.MediaGallery(
         *(discord.MediaGalleryItem(u) for u in [metadata["video"], *metadata.get("images", [])][:10])
     )
-    items = [discord.ui.TextDisplay(header)]
-    if description.strip():
-        items.append(discord.ui.TextDisplay(description))
-    items += [gallery, discord.ui.TextDisplay(footer)]
+    # Header and caption share one text display: separate ones get a wider gap
+    # than an embed has between its title and description.
+    items = [discord.ui.TextDisplay(f"{header}\n{description}".strip()), gallery, discord.ui.TextDisplay(footer)]
 
     view = discord.ui.LayoutView(timeout=None)
     view.add_item(discord.ui.Container(*items, accent_colour=color))
