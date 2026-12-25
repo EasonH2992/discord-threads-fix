@@ -5,7 +5,7 @@ import re
 import io
 from datetime import datetime, timezone, timedelta
 from dotenv import load_dotenv
-from scraper import fetch_metadata
+from scraper import fetch_metadata, extract_video_cover
 
 LOG_DIR = "logs"
 os.makedirs(LOG_DIR, exist_ok=True)
@@ -29,9 +29,6 @@ def log_metadata(url: str, metadata: dict):
         f"Card: {metadata.get('card')}",
         f"Taken At: {metadata.get('taken_at')}",
     ]
-    cover_bytes = metadata.get("cover_bytes")
-    if cover_bytes:
-        lines.append(f"Local Cover Frame: {len(cover_bytes)} bytes (decoded from video)")
     images = metadata.get("images", [])
     if images:
         lines.append(f"Carousel Images ({len(images)}):")
@@ -59,6 +56,50 @@ async def on_ready():
     print('------')
 
 
+
+# Anything Discord may turn into an emoji. Deliberately broad: a plain symbol
+# caught by mistake is merely left out of the link.
+EMOJI_PATTERN = re.compile(
+    '((?:[0-9#*]\ufe0f?\u20e3|[\u00a9\u00ae\u200d\u203c\u2049\u2122\u2139\u2190-\u21ff\u2300-\u27bf'
+    '\u2900-\u297f\u2b00-\u2bff\u3030\u303d\u3297\u3299\ufe0f\U0001f000-\U0001faff\U000e0020-\U000e007f])+)'
+)
+
+def link_title(title: str, url: str):
+    """Bold, linked title for a text display. Discord shows a masked link as raw
+    text when its label contains an emoji, so link only the text around them."""
+    out = []
+    for i, part in enumerate(EMOJI_PATTERN.split(" ".join(title.split()))):
+        text = part.strip()
+        if i % 2 or not text:  # odd entries are the emoji themselves
+            out.append(part)
+            continue
+        label = re.sub(r'([\\*_~`|\[\]])', r'\\\1', text)
+        out.append(part.replace(text, f"[{label}]({url})", 1))
+    return f"**{''.join(out)}**"
+
+def build_video_view(metadata: dict, title: str, description: str, platform_name: str, color: int):
+    """Card for video posts. Bots can't set an embed's video, but a Components
+    V2 media gallery plays one from its direct URL, with nothing to upload."""
+    header = link_title(title, metadata.get("url"))
+    footer = f"-# {platform_name}"
+    if metadata.get("taken_at"):
+        footer += f" • <t:{int(metadata['taken_at'])}:f>"
+
+    # All text in one message may total at most 4000 characters
+    room = 4000 - len(header) - len(footer) - 1  # newline after the header
+    if len(description) > room:
+        description = description[:room - 3] + "..."
+
+    gallery = discord.ui.MediaGallery(
+        *(discord.MediaGalleryItem(u) for u in [metadata["video"], *metadata.get("images", [])][:10])
+    )
+    # Header and caption share one text display: separate ones get a wider gap
+    # than an embed has between its title and description.
+    items = [discord.ui.TextDisplay(f"{header}\n{description}".strip()), gallery, discord.ui.TextDisplay(footer)]
+
+    view = discord.ui.LayoutView(timeout=None)
+    view.add_item(discord.ui.Container(*items, accent_colour=color))
+    return view
 
 # Track original messages and bot responses
 # Key: Original Message ID, Value: Bot Response Message ID
@@ -143,50 +184,65 @@ async def on_message(message):
                 # Threads: no length limit
                 embed_title = raw_title
 
-            embed = discord.Embed(
-                title=embed_title,
-                description=description,
-                url=metadata.get("url"),
-                color=embed_color
-            )
+            response = None
+            if metadata.get("video"):
+                try:
+                    view = build_video_view(metadata, embed_title, description, platform_name, embed_color)
+                    # Unlike embeds, text displays do ping, so a caption
+                    # containing @everyone must not be allowed to.
+                    response = await message.reply(
+                        view=view, silent=True, allowed_mentions=discord.AllowedMentions.none()
+                    )
+                except discord.HTTPException as e:
+                    print(f"Failed to send video card for {clean_url}, falling back to embed: {e}", flush=True)
+                    if metadata.get("needs_cover"):
+                        metadata["cover_bytes"] = await extract_video_cover(metadata["video"])
+
+            if response is None:
+                embed = discord.Embed(
+                    title=embed_title,
+                    description=description,
+                    url=metadata.get("url"),
+                    color=embed_color
+                )
             
-            # A cover frame we decoded ourselves has no public URL, so it must
-            # be uploaded with the message and referenced via attachment://
-            cover_bytes = metadata.get("cover_bytes")
-            files = []
-            if cover_bytes:
-                files.append(discord.File(io.BytesIO(cover_bytes), filename="cover.jpg"))
-                embed.set_image(url="attachment://cover.jpg")
-            elif metadata.get("image"):
-                # Use large image for posts with media, small thumbnail for text-only/profile posts
-                if metadata.get("card") == "summary_large_image" or metadata.get("video"):
-                    embed.set_image(url=metadata["image"])
+                # A cover frame we decoded ourselves has no public URL, so it must
+                # be uploaded with the message and referenced via attachment://
+                cover_bytes = metadata.get("cover_bytes")
+                files = []
+                if cover_bytes:
+                    files.append(discord.File(io.BytesIO(cover_bytes), filename="cover.jpg"))
+                    embed.set_image(url="attachment://cover.jpg")
+                elif metadata.get("image"):
+                    # Use large image for posts with media, small thumbnail for text-only/profile posts
+                    if metadata.get("card") == "summary_large_image" or metadata.get("video"):
+                        embed.set_image(url=metadata["image"])
+                    else:
+                        embed.set_thumbnail(url=metadata["image"])
+            
+                if metadata.get("taken_at"):
+                    # Discord embed timestamp expects a UTC datetime object
+                    embed.timestamp = datetime.fromtimestamp(metadata["taken_at"], tz=timezone.utc)
+
+                embed.set_footer(
+                    text=platform_name, 
+                    icon_url=platform_icon
+                )
+
+                # Build gallery embeds for multi-image posts
+                images = metadata.get("images", [])
+                if images:
+                    embed.set_image(url=images[0])
+                if len(images) > 1:
+                    # Gallery mode: multiple embeds sharing the same url renders as a grid
+                    post_url = metadata.get("url")
+                    extra_embeds = [
+                        discord.Embed(url=post_url).set_image(url=img)
+                        for img in images[1:]
+                    ]
+                    response = await message.reply(embeds=[embed] + extra_embeds, files=files, mention_author=False, silent=True)
                 else:
-                    embed.set_thumbnail(url=metadata["image"])
-            
-            if metadata.get("taken_at"):
-                # Discord embed timestamp expects a UTC datetime object
-                embed.timestamp = datetime.fromtimestamp(metadata["taken_at"], tz=timezone.utc)
-
-            embed.set_footer(
-                text=platform_name, 
-                icon_url=platform_icon
-            )
-
-            # Build gallery embeds for multi-image posts
-            images = metadata.get("images", [])
-            if images:
-                embed.set_image(url=images[0])
-            if len(images) > 1:
-                # Gallery mode: multiple embeds sharing the same url renders as a grid
-                post_url = metadata.get("url")
-                extra_embeds = [
-                    discord.Embed(url=post_url).set_image(url=img)
-                    for img in images[1:]
-                ]
-                response = await message.reply(embeds=[embed] + extra_embeds, files=files, mention_author=False, silent=True)
-            else:
-                response = await message.reply(embed=embed, files=files, mention_author=False, silent=True)
+                    response = await message.reply(embed=embed, files=files, mention_author=False, silent=True)
 
             response_map[message.id] = response.id
 
