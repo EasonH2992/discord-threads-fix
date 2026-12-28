@@ -251,11 +251,13 @@ async def _fetch_ig_embed_extra(embed_url: str):
 
             images = []
             video = None
+            has_video = bool(media.get("is_video"))
             sidecar = media.get("edge_sidecar_to_children")
             if sidecar:
                 for edge in sidecar.get("edges", []):
                     node = edge.get("node", {})
                     if node.get("is_video"):
+                        has_video = True
                         if not video and node.get("video_url"):
                             video = node["video_url"]
                     elif node.get("display_url"):
@@ -273,11 +275,55 @@ async def _fetch_ig_embed_extra(embed_url: str):
             return {
                 "images": images[:4],
                 "video": video,
+                "has_video": has_video,
                 "taken_at": _ig_media_id_to_taken_at(media.get("id")),
                 "caption": caption,
             }
     except Exception:
         return None
+
+
+def _find_ig_video(node, shortcode: str):
+    """Direct mp4 URL of the given post inside Instagram's page JSON. Only the
+    object carrying the post's own shortcode counts, as the page may also ship
+    other (suggested) videos. For a carousel, the first video in it is used."""
+    if isinstance(node, dict):
+        if node.get("code") == shortcode:
+            for media in [node, *(node.get("carousel_media") or [])]:
+                for version in media.get("video_versions") or []:
+                    if version.get("url"):
+                        return version["url"]
+        node = list(node.values())
+    if isinstance(node, list):
+        for child in node:
+            url = _find_ig_video(child, shortcode)
+            if url:
+                return url
+    return None
+
+
+async def _fetch_ig_googlebot_video(resolved_url: str):
+    """The embed page flags a post as a video but often omits its video_url.
+    Only Googlebot's view of the regular post page still ships the direct
+    URLs (video_versions)."""
+    headers = {
+        "User-Agent": _USER_AGENTS[2],  # Googlebot
+        "Accept-Language": "zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7",
+    }
+    shortcode = resolved_url.rstrip("/").split("/")[-1]
+    try:
+        async with httpx.AsyncClient(follow_redirects=True, headers=headers, timeout=10.0) as client:
+            r = await client.get(resolved_url)
+            r.raise_for_status()
+        for script in re.findall(r'<script type="application/json"[^>]*>(.*?)</script>', r.text, re.S):
+            if "video_versions" in script:
+                url = _find_ig_video(json.loads(script), shortcode)
+                if url:
+                    return url
+        print(f"[scraper] no video URL in Googlebot page for {resolved_url}")
+    except Exception as e:
+        print(f"[scraper] IG video lookup failed for {resolved_url}: {e}")
+    return None
 
 
 def _cdn_asset_id(url: str):
@@ -559,6 +605,11 @@ async def fetch_metadata(url: str, max_retries: int = None):
                 except Exception as e:
                     print(f"[scraper] embed enrichment failed for {url}: {e}")
                     extra = None
+
+                if is_instagram and not metadata.get("video") and not (extra and extra.get("video")):
+                    # /reel/ and /tv/ are always videos, even with no embed data
+                    if (extra and extra.get("has_video")) or re.search(r"/(?:reel|tv)/", resolved_url):
+                        metadata["video"] = await _fetch_ig_googlebot_video(resolved_url)
 
                 if extra:
                     if extra.get("images"):
